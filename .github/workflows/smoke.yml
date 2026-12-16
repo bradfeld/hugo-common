@@ -37,6 +37,44 @@ jobs:
           git -C themes/hugo-common fetch --depth 1 origin "$REF"
           git -C themes/hugo-common checkout --detach FETCH_HEAD
           echo "themes/hugo-common is now $(git -C themes/hugo-common rev-parse HEAD)"
+      - name: assert vercel.json will be accepted by Vercel
+        # Vercel checks vercel.json against its schema before it builds. A string over 256
+        # characters fails the deploy there, while this workflow's own build stays green
+        # (AMY-2: a 306-character buildCommand). Limits: https://openapi.vercel.sh/vercel.json.
+        # A .vercelignore that covers the build script also fails only on Vercel.
+        run: |
+          set -e
+          [ -f vercel.json ] || { echo "no vercel.json, nothing to check"; exit 0; }
+          long=$(jq -r '. as $v
+            | ("buildCommand", "installCommand", "devCommand", "ignoreCommand", "outputDirectory") as $k
+            | $v[$k] | strings | select(length > 256)
+            | "\($k) is \(length) characters; Vercel\u0027s limit is 256."
+              + (if $k == "buildCommand" then " Move the steps into scripts/vercel-build.sh." else "" end)' vercel.json)
+          if [ -n "$long" ]; then
+            while IFS= read -r line; do
+              echo "::error file=vercel.json::$line"
+            done <<< "$long"
+            exit 1
+          fi
+          build=$(jq -r '.buildCommand // ""' vercel.json)
+          if [[ "$build" =~ ^bash\ (scripts/[A-Za-z0-9._/-]+\.sh)$ ]]; then
+            script="${BASH_REMATCH[1]}"
+            test -f "$script" || { echo "::error file=vercel.json::buildCommand runs $script, which is not in the repo"; exit 1; }
+            if [ -f .vercelignore ]; then
+              # An empty repo, so only .vercelignore's rules apply and not the site's .gitignore.
+              rules=$(mktemp -d)
+              git -C "$rules" init -q
+              cp .vercelignore "$rules/.gitignore"
+              rc=0
+              git -C "$rules" check-ignore -q --no-index -- "$script" || rc=$?
+              case "$rc" in
+                0) echo "::error file=.vercelignore::$script is ignored, so Vercel never receives the build script"; exit 1 ;;
+                1) ;;
+                *) echo "::error file=.vercelignore::could not evaluate .vercelignore (git check-ignore exit $rc)"; exit 1 ;;
+              esac
+            fi
+          fi
+          echo "vercel.json OK (buildCommand is ${#build} characters)"
       - uses: actions/setup-node@v7
         with:
           node-version: "24"

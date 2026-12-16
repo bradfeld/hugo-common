@@ -37,19 +37,35 @@ the `hugo-extended` npm install fails on a Mac (Linux and Vercel are unaffected)
 }
 ```
 
-**2. Build with the pinned binary** — explicit `node_modules/.bin/hugo`, never bare
-`hugo` (Vercel still installs its own 0.58.2 default on PATH). Use the env-aware
-`-b` so preview deploys get correct URLs:
+**2. Build with the pinned binary, from a script** — explicit `node_modules/.bin/hugo`, never
+bare `hugo` (Vercel still installs its own 0.58.2 default on PATH). `vercel.json` only names the
+script, because Vercel rejects a `buildCommand` over 256 characters before building anything:
 
 ```jsonc
 // vercel.json
 {
   "framework": "hugo",
   "installCommand": "npm install",          // pnpm install --prod=false for sites with functions
-  "buildCommand": "if [ \"$VERCEL_ENV\" = production ]; then node_modules/.bin/hugo --gc --minify -b \"https://$VERCEL_PROJECT_PRODUCTION_URL/\"; else node_modules/.bin/hugo --gc --minify -b \"https://$VERCEL_URL/\"; fi",
+  "buildCommand": "bash scripts/vercel-build.sh",
   "outputDirectory": "public"
 }
 ```
+
+```bash
+# scripts/vercel-build.sh
+if [ "$VERCEL_ENV" = production ]; then node_modules/.bin/hugo --gc --minify; else node_modules/.bin/hugo --gc --minify -b "https://$VERCEL_URL/"; fi
+```
+
+Production builds from `hugo.toml`'s `baseURL`, never `$VERCEL_PROJECT_PRODUCTION_URL` (Vercel sets
+that to the shortest production domain, which can be a redirect domain); previews get their own
+URL. Add further build steps to the script, joined with `&&` so a failure fails the deploy. A site
+whose `.vercelignore` lists `scripts/` must replace that line with `scripts/*` and
+`!scripts/vercel-build.sh`: a file inside an excluded directory cannot be re-included. The smoke
+workflow fails when a top-level command string or `outputDirectory` is over Vercel's limit, and
+when the script named by `bash scripts/<name>.sh` is missing or ignored.
+
+A site with a `middleware.js` must set `"framework": null`: Vercel counts the `hugo` preset as Go
+and rejects Node middleware beside it (`proxy_runtime_mismatch`), again before any build.
 
 **3. Package manager.** Pure-static sites: **npm** (simplest; runs hugo-extended's
 postinstall). Sites with serverless `/api` functions: **keep their existing manager**
