@@ -28,6 +28,9 @@ permissions: {}
 
 env:
   SITES: feld.com,foundry.vc,adventuresinclaude,zeroknowledge,foundedcolorado.org,anchorpointfoundation.org
+  # Sites Renovate reaches through Mend's hosted app instead of renovate.yml, so they are not in
+  # SITES (the upkeep check keeps SITES equal to renovate.yml's list) but are still watched here.
+  EXTRA_SITES: amybatchelor.blog
 
 jobs:
   count:
@@ -41,7 +44,7 @@ jobs:
           client-id: Iv23liJwt6rScSolHfTJ
           private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
           owner: bradfeld
-          repositories: ${{ env.SITES }}
+          repositories: ${{ env.SITES }},${{ env.EXTRA_SITES }}
           permission-vulnerability-alerts: read
 
       - name: Count open Dependabot alerts across the fleet
@@ -51,7 +54,7 @@ jobs:
           set -uo pipefail
           total=0
           unread=0
-          for repo in ${SITES//,/ }; do
+          for repo in ${SITES//,/ } ${EXTRA_SITES//,/ }; do
             # A failed read is never a zero: count it as unread, keep checking the other
             # sites, and fail the run at the end. Per-site results stay out of the log.
             if n=$(set -o pipefail; gh api --paginate "repos/bradfeld/$repo/dependabot/alerts?state=open&per_page=100" --jq '.[].number' | wc -l | tr -d ' '); then
