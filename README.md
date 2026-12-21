@@ -178,6 +178,54 @@ _(More infra partials — analytics, shared OG/meta — land here as they're fac
 
 ---
 
+## Rebuild cron (scheduled posts and the daily refresh)
+
+A static site is only as fresh as its last build. Two things need a rebuild with no commit: a post
+dated in the future (Hugo leaves it out until a build after its time), and data a site reads at
+build time, such as a Goodreads shelf. The submodule ships the shared pieces, so a site adds a
+one-line function and config, never a copy of the logic.
+
+| file | what it does |
+|---|---|
+| `lib/rebuild-cron.cjs` | `createRebuildCron({ site, refresh })` returns the Vercel cron handler. It reads `<site>/schedule.json` from the live site and POSTs the deploy hook when a scheduled post is due, or, with nothing due, when the live build is older than `refresh.minAgeHours` (inside the `refresh.hourUtc` window, if one is set). Fails closed on `CRON_SECRET`. |
+| `scripts/build-manifest.mjs` | Writes `public/schedule.json`, `{ builtAt, pending }`: the build's start time, and the times of Published posts dated after it (only when given a posts directory). Times only; the file is public. |
+| `test/*.test.mjs` | Both, with fetch and the clock stubbed. A site's CI runs them against its pinned copy: `node --test themes/hugo-common/test/*.test.mjs`. |
+
+Consumers (each runs the commit its own `themes/hugo-common` pins): commonplacebook.studio (every
+10 minutes, scheduled posts plus a refresh in the 13:00 UTC window) and feld.com (daily at 13:00
+UTC, refresh only).
+
+A refresh skips when the live build is younger than `minAgeHours`, so a site whose last build
+landed shortly before the cron's run waits for the next day's run: with a daily cron the data can
+be up to about a day plus `minAgeHours` old.
+
+**Adding it to a site:**
+
+1. `api/rebuild.js` (any name):
+   `module.exports = require("../themes/hugo-common/lib/rebuild-cron.cjs").createRebuildCron({ site: "https://example.com", refresh: { minAgeHours: 6 } });`
+   `site` is `hugo.toml`'s `baseURL` without the trailing slash. A cron that runs more often than
+   daily MUST set `hourUtc`, with `windowMinutes` (default 10) equal to the cron's interval, so
+   exactly one call falls in the window and the refresh fires once a day. Without `hourUtc` it
+   rebuilds whenever the build passes `minAgeHours`, and retries a failing build on every call.
+2. `scripts/vercel-build.sh`: make `S=$(date +%s)` the first step, and after Hugo run
+   `node themes/hugo-common/scripts/build-manifest.mjs public "$S"`, adding `content/posts` as a
+   third argument only for a site with scheduled posts that does not build with `--buildFuture`.
+3. `vercel.json`: `"crons": [{ "path": "/api/rebuild", "schedule": "0 13 * * *" }]`. Vercel runs
+   crons on production deployments only.
+4. On the Vercel project, production only: `CRON_SECRET` (`openssl rand -hex 32`) and
+   `DEPLOY_HOOK_URL` (Settings > Git > Deploy Hooks, branch `main`; the dashboard is the only way to
+   create one, since Vercel's API documents none). Keep both in GCP Secret Manager and record them
+   in the site's `docs/auth-registry.md`. Set them BEFORE the push that adds the function: a
+   deployment reads its env when it is built.
+5. CI: run `node --test themes/hugo-common/test/*.test.mjs`, plus a site test that the function's
+   `site` equals `hugo.toml`'s `baseURL` and that `vercel.json` carries the cron.
+
+A 200 that is not the manifest's shape is a 502, so a broken manifest never reads as "nothing
+due". Check it after the first cron run: `/schedule.json` on the
+live site shows `builtAt`, and the function's log in Vercel shows the JSON it returned.
+
+---
+
 ## Rollout status (fleet table updated 2026-11-22; notes below are as of 2026-06-14)
 
 All six sites pin Hugo in-repo in `package.json`, extend the shared Renovate preset, and
